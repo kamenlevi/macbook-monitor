@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MacBook M1 Max Monitor</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="header-left">
+      <span class="logo">🍎</span>
+      <div>
+        <h1>M1 Max Monitor</h1>
+        <p class="subtitle">MacBook Pro · 64GB RAM</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <button id="btn-check" class="btn-primary" title="Check now">↻ Check</button>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="monitored">📍 Monitored</button>
+    <button class="tab" data-tab="results">🔍 Finds</button>
+    <button class="tab" data-tab="settings">⚙ Settings</button>
+  </div>
+
+  <!-- Monitored Listings Tab -->
+  <div id="tab-monitored" class="tab-content active">
+    <div class="section-label">Your 3 specific flip.bg listings</div>
+    <div id="monitored-list">
+      <div class="loading">Loading…</div>
+    </div>
+  </div>
+
+  <!-- Search Results Tab -->
+  <div id="tab-results" class="tab-content">
+    <div class="filters">
+      <select id="filter-source">
+        <option value="all">All sources</option>
+        <option value="flip.bg">flip.bg</option>
+        <option value="olx.bg">OLX Bulgaria</option>
+        <option value="ebay-uk">eBay UK</option>
+        <option value="ebay-germany">eBay Germany</option>
+        <option value="ebay-us">eBay US</option>
+      </select>
+      <select id="filter-price">
+        <option value="all">Any price</option>
+        <option value="1600">Under €1,600</option>
+        <option value="1800">Under €1,800</option>
+        <option value="2200">Under €2,200</option>
+      </select>
+    </div>
+    <div id="results-list">
+      <div class="loading">Loading…</div>
+    </div>
+    <div id="us-ebay-notice" class="notice hidden"></div>
+  </div>
+
+  <!-- Settings Tab -->
+  <div id="tab-settings" class="tab-content">
+    <div class="settings-group">
+      <label>Check interval</label>
+      <div class="setting-row">
+        <input type="range" id="interval-slider" min="1" max="24" step="1" value="12">
+        <span id="interval-label">12 hours</span>
+      </div>
+    </div>
+    <div class="settings-group">
+      <label>Price thresholds (EUR)</label>
+      <div class="setting-row">
+        <span class="setting-info">
+          🎯 <strong>Target:</strong> under €1,600 (14" 2TB ideal)<br>
+          ✅ <strong>Budget max:</strong> under €1,800<br>
+          ⚠️ <strong>Shown above budget:</strong> up to €2,200 (with flag)
+        </span>
+      </div>
+    </div>
+    <div class="settings-group">
+      <label>eBay US search</label>
+      <div id="us-ebay-status" class="setting-info"></div>
+    </div>
+    <div class="settings-group">
+      <label>Exchange rates (live)</label>
+      <div id="rates-info" class="setting-info">Loading…</div>
+    </div>
+    <button id="btn-save-settings" class="btn-primary" style="margin-top:12px;width:100%">Save Settings</button>
+  </div>
+
+  <footer>
+    <span id="last-checked">Never checked</span>
+    <span id="check-status"></span>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>
