@@ -13,8 +13,8 @@ const HARD_MAX_EUR    = 1800;
 const SUGGEST_MAX_EUR = 2200;
 const TARGET_EUR      = 1600;
 
-// Sanity range for a used MacBook Pro M1 Max 64GB
-const PRICE_MIN_EUR = 400;
+// Hard sanity range — a used M1 Max 64GB will never cost outside this
+const PRICE_MIN_EUR = 500;
 const PRICE_MAX_EUR = 4500;
 
 const US_EBAY_DEADLINE = new Date('2026-07-22T23:59:59Z');
@@ -52,12 +52,8 @@ const FETCH_HEADERS = {
 
 function decodeHtmlEntities(str) {
   return (str || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ')
     .replace(/&#(\d+);/g, function(_, c) { return String.fromCharCode(parseInt(c)); });
 }
 
@@ -65,15 +61,15 @@ function stripTags(s) {
   return (s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-// Handles US format (1,299.00), European format (1.299,00), and plain numbers
+// Handles US "1,299.00", European "1.299,00", plain "1299"
 function parsePrice(str) {
   if (!str) return null;
-  str = str.trim().replace(/\s/g, '');
-  // European: e.g. "1.299,00" — dots are thousands separators
+  str = String(str).trim().replace(/\s/g, '');
+  // European: "1.299,00" — dots are thousands separators
   if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(str)) {
     return parseFloat(str.replace(/\./g, '').replace(',', '.'));
   }
-  // US: e.g. "1,299.00" — commas are thousands separators
+  // US: "1,299.00"
   return parseFloat(str.replace(/,/g, ''));
 }
 
@@ -86,25 +82,66 @@ function convertToEUR(amount, currency, rates) {
   return amount;
 }
 
-// Reject any price that can't possibly be a used M1 Max MacBook Pro
 function sanitizePriceEUR(eur) {
   if (eur == null || isNaN(eur)) return null;
   if (eur < PRICE_MIN_EUR || eur > PRICE_MAX_EUR) return null;
   return Math.round(eur);
 }
 
-function isUSEbayActive() {
-  return new Date() < US_EBAY_DEADLINE;
+function isUSEbayActive() { return new Date() < US_EBAY_DEADLINE; }
+
+// ============================================================
+// FLIP.BG — product page parser
+//
+// IMPORTANT: flip.bg's JSON-LD structured data has WRONG prices.
+// They put a BGN price (e.g. 1489 BGN = €762) in JSON-LD but the
+// real displayed price is different (e.g. "от 1.363,99 €").
+// The page title and og:title are authoritative — use those for price.
+// JSON-LD is only used for availability (which IS correct there).
+// ============================================================
+
+function parseEURFromPageText(html) {
+  // Remove script/style content to avoid matching prices buried in JS/CSS
+  const clean = html
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '');
+
+  // Pattern A: European decimal format with € after  "1.363,99 €"
+  const matchA = clean.match(/(\d{1,3}(?:\.\d{3})+,\d{2})\s*€/);
+  if (matchA) {
+    const p = parsePrice(matchA[1]);
+    const eur = sanitizePriceEUR(p);
+    if (eur) return eur;
+  }
+
+  // Pattern B: € before European format  "€ 1.363,99"
+  const matchB = clean.match(/€\s*(\d{1,3}(?:\.\d{3})+,\d{2})/);
+  if (matchB) {
+    const p = parsePrice(matchB[1]);
+    const eur = sanitizePriceEUR(p);
+    if (eur) return eur;
+  }
+
+  // Pattern C: plain number before €, 4–6 digits  "1364 €"
+  const matchC = clean.match(/(\d{4,6}(?:[.,]\d{2})?)\s*€/);
+  if (matchC) {
+    const p = parsePrice(matchC[1]);
+    const eur = sanitizePriceEUR(p);
+    if (eur) return eur;
+  }
+
+  // Pattern D: € before plain number  "€1364" or "€ 1364"
+  const matchD = clean.match(/€\s*(\d{4,6}(?:[.,]\d{2})?)/);
+  if (matchD) {
+    const p = parsePrice(matchD[1]);
+    const eur = sanitizePriceEUR(p);
+    if (eur) return eur;
+  }
+
+  return null;
 }
 
-// ============================================================
-// FLIP.BG — specific listing checker (product pages)
-// ============================================================
-
-// Extract price+availability from a flip.bg product page.
-// Returns { priceEUR, priceBGN, available } or null on failure.
-function parseFlipProductPage(html) {
-  // 1. JSON-LD structured data — most reliable source
+function parseAvailabilityFromLd(html) {
   const ldBlocks = html.match(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
   for (let i = 0; i < ldBlocks.length; i++) {
     try {
@@ -114,54 +151,29 @@ function parseFlipProductPage(html) {
       const product = nodes.find(function(n) { return n && n['@type'] === 'Product'; });
       if (!product || !product.offers) continue;
       const offer = Array.isArray(product.offers) ? product.offers[0] : product.offers;
-      if (!offer || offer.price == null) continue;
-
-      const price = parseFloat(String(offer.price).replace(',', '.'));
-      if (isNaN(price)) continue;
-      const currency = (offer.priceCurrency || 'BGN').toUpperCase();
-      const avStr = offer.availability || '';
-
-      let priceEUR, priceBGN;
-      if (currency === 'BGN') {
-        priceBGN = Math.round(price);
-        priceEUR = sanitizePriceEUR(price * BGN_TO_EUR);
-      } else if (currency === 'EUR') {
-        priceEUR = sanitizePriceEUR(price);
-        priceBGN = priceEUR ? Math.round(priceEUR / BGN_TO_EUR) : null;
-      } else {
-        continue;
-      }
-
-      // Determine availability strictly from the JSON-LD availability field
-      let available = null;
-      if (/OutOfStock|Discontinued|SoldOut/i.test(avStr)) available = false;
-      else if (/InStock|OnlineOnly|InStoreOnly|LimitedAvailability/i.test(avStr)) available = true;
-
-      // If JSON-LD didn't tell us, check the page text
-      if (available === null) {
-        if (/изчерпан|няма наличност|out[\s-]of[\s-]stock|недостъпен/i.test(html)) available = false;
-        else if (/добави в количката|купи сега/i.test(html)) available = true;
-      }
-
-      return { priceEUR, priceBGN, available };
+      if (!offer || !offer.availability) continue;
+      const av = offer.availability;
+      if (/OutOfStock|Discontinued|SoldOut/i.test(av)) return false;
+      if (/InStock|OnlineOnly|LimitedAvailability/i.test(av)) return true;
     } catch (_) {}
   }
+  return null;
+}
 
-  // 2. Open Graph meta tag fallback
-  const ogPrice = html.match(/<meta[^>]+property=["']product:price:amount["'][^>]+content=["']([\d.,]+)["']/i);
-  if (ogPrice) {
-    const price = parseFloat(ogPrice[1].replace(',', '.'));
-    if (!isNaN(price)) {
-      const priceEUR = sanitizePriceEUR(price * BGN_TO_EUR);
-      let available = null;
-      if (/изчерпан|няма наличност/i.test(html)) available = false;
-      else if (/добави в количката|купи сега/i.test(html)) available = true;
-      return { priceEUR, priceBGN: Math.round(price), available };
-    }
+function parseFlipProductPage(html) {
+  // Price: trust the page display (og:title / page title), not JSON-LD BGN value
+  const priceEUR = parseEURFromPageText(html);
+  const priceBGN = priceEUR ? Math.round(priceEUR / BGN_TO_EUR) : null;
+
+  // Availability: JSON-LD availability field is correct on flip.bg
+  let available = parseAvailabilityFromLd(html);
+  if (available === null) {
+    if (/изчерпан|няма наличност|out[\s-]of[\s-]stock/i.test(html)) available = false;
+    else if (/добави в количката|купи сега/i.test(html)) available = true;
   }
 
-  // 3. Cannot reliably extract price — return null rather than guessing
-  return null;
+  if (priceEUR === null && available === null) return null;
+  return { priceEUR, priceBGN, available };
 }
 
 async function checkFlipListing(listing) {
@@ -170,15 +182,14 @@ async function checkFlipListing(listing) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const html = await res.text();
     const parsed = parseFlipProductPage(html);
-
     return {
       id: listing.url,
       source: 'flip.bg',
       sourceLabel: 'flip.bg (monitored)',
       name: listing.name,
       url: listing.url,
-      priority: listing.priority,
-      note: listing.note,
+      priority: listing.priority || 'CUSTOM',
+      note: listing.note || '',
       available: parsed ? parsed.available : null,
       priceEUR: parsed ? parsed.priceEUR : null,
       priceBGN: parsed ? parsed.priceBGN : null,
@@ -189,87 +200,149 @@ async function checkFlipListing(listing) {
     };
   } catch (e) {
     return {
-      id: listing.url,
-      source: 'flip.bg',
-      sourceLabel: 'flip.bg (monitored)',
-      name: listing.name,
-      url: listing.url,
-      priority: listing.priority,
-      note: listing.note,
-      available: null,
-      priceEUR: null,
-      priceBGN: null,
-      checkedAt: Date.now(),
-      error: e.message
+      id: listing.url, source: 'flip.bg', sourceLabel: 'flip.bg (monitored)',
+      name: listing.name, url: listing.url,
+      priority: listing.priority || 'CUSTOM', note: listing.note || '',
+      available: null, priceEUR: null, priceBGN: null,
+      checkedAt: Date.now(), error: e.message
     };
   }
 }
 
 // ============================================================
-// FLIP.BG — search results
+// CUSTOM LISTING CHECKER — works for flip.bg, OLX, eBay, others
 // ============================================================
 
-// Extract products from flip.bg search page JSON (embedded in <script> tags).
-// flip.bg embeds product data as JSON in script tags or uses structured data lists.
+async function checkCustomListing(listing) {
+  const url = listing.url;
+  try {
+    const res = await fetch(url, { headers: FETCH_HEADERS });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const html = await res.text();
+
+    const isFlip  = /flip\.bg/i.test(url);
+    const isOlx   = /olx\.bg/i.test(url);
+    const isEbay  = /ebay\.(co\.uk|de|com)/i.test(url);
+
+    let priceEUR = null, priceBGN = null, available = null, sellerInfo = '';
+
+    if (isFlip) {
+      const parsed = parseFlipProductPage(html);
+      if (parsed) { priceEUR = parsed.priceEUR; priceBGN = parsed.priceBGN; available = parsed.available; }
+      sellerInfo = 'flip.bg — verified refurbished electronics';
+
+    } else if (isOlx) {
+      // OLX listing page: look for JSON-LD or embedded data
+      priceEUR = parseEURFromPageText(html);
+      if (!priceEUR) {
+        // Try BGN price
+        const bgnM = html.match(/(\d{3,6}(?:[.,]\d{1,2})?)\s*(?:лв\.?|BGN)/i);
+        if (bgnM) priceEUR = sanitizePriceEUR(parsePrice(bgnM[1]) * BGN_TO_EUR);
+      }
+      priceBGN = priceEUR ? Math.round(priceEUR / BGN_TO_EUR) : null;
+      // OLX: if page loads and is not "removed" it's active
+      available = !/обявата е изтрита|ad.*removed|обявата не е намерена/i.test(html) ? true : false;
+      const sellerM = html.match(/data-cy=["']seller-name["'][^>]*>([^<]{2,60})</i) ||
+                      html.match(/"userName"\s*:\s*"([^"]{2,60})"/i);
+      sellerInfo = sellerM ? 'Seller: ' + decodeHtmlEntities(sellerM[1].trim()) + ' — OLX Bulgaria' : 'Private seller — OLX Bulgaria';
+
+    } else if (isEbay) {
+      // eBay item page
+      const rates = (await chrome.storage.local.get('rates')).rates || { USD: 1.08, GBP: 0.86 };
+      const currency = /ebay\.co\.uk/i.test(url) ? 'GBP' : /ebay\.de/i.test(url) ? 'EUR' : 'USD';
+      priceEUR = parseEURFromPageText(html);
+      if (!priceEUR) {
+        const priceChunk = html.match(/itemprop=["']price["'][^>]+content=["']([\d.,]+)["']/i);
+        if (priceChunk) priceEUR = sanitizePriceEUR(convertToEUR(parsePrice(priceChunk[1]), currency, rates));
+      }
+      priceBGN = priceEUR ? Math.round(priceEUR / BGN_TO_EUR) : null;
+      available = !/sold|verkauft|vendu|item.*ended/i.test(html) ? true : false;
+      const sellerM = html.match(/\bfeedback_id=([^&"]{2,40})/i) ||
+                      html.match(/seller\.username\s*[=:]\s*["']([^"']{2,40})["']/i);
+      const scoreM = html.match(/([\d,]+)\s*feedback/i);
+      sellerInfo = (sellerM ? 'Seller: ' + sellerM[1] : 'Unknown seller') +
+        (scoreM ? ' · ' + scoreM[1].replace(/,/g,'') + ' feedback' : '') +
+        ' — ' + (/ebay\.co\.uk/i.test(url) ? 'eBay UK' : /ebay\.de/i.test(url) ? 'eBay Germany' : 'eBay US');
+
+    } else {
+      // Generic: try EUR price extraction
+      priceEUR = parseEURFromPageText(html);
+      priceBGN = priceEUR ? Math.round(priceEUR / BGN_TO_EUR) : null;
+      available = null; // can't determine for unknown sites
+      sellerInfo = new URL(url).hostname;
+    }
+
+    return {
+      id: 'custom-' + url,
+      source: 'custom',
+      sourceLabel: 'Custom',
+      name: listing.name,
+      url,
+      priority: 'CUSTOM',
+      note: listing.note || '',
+      available,
+      priceEUR,
+      priceBGN,
+      seller: listing.name,
+      sellerInfo,
+      checkedAt: Date.now(),
+      error: null,
+      isCustom: true
+    };
+  } catch (e) {
+    return {
+      id: 'custom-' + url, source: 'custom', sourceLabel: 'Custom',
+      name: listing.name, url,
+      priority: 'CUSTOM', note: listing.note || '',
+      available: null, priceEUR: null, priceBGN: null,
+      checkedAt: Date.now(), error: e.message, isCustom: true
+    };
+  }
+}
+
+// ============================================================
+// FLIP.BG — search
+// ============================================================
+
 function parseFlipSearchPage(html) {
   const results = [];
   const seen = {};
 
-  // Look for JSON-LD ItemList or individual Product nodes on the search page
+  // Try JSON-LD ItemList first
   const ldBlocks = html.match(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
   for (let i = 0; i < ldBlocks.length; i++) {
     try {
       const raw = ldBlocks[i].replace(/<script[^>]*>/i, '').replace(/<\/script>/i, '');
       const data = JSON.parse(raw);
       const nodes = Array.isArray(data) ? data : [data];
-
       for (let j = 0; j < nodes.length; j++) {
         const node = nodes[j];
         if (!node) continue;
-
-        // ItemList containing products
-        const items = node['@type'] === 'ItemList' ? (node.itemListElement || []) : [];
-        const products = items.map(function(el) { return el.item || el; }).filter(function(p) { return p && p['@type'] === 'Product'; });
-        // Also handle direct Product array
+        const listItems = node['@type'] === 'ItemList' ? (node.itemListElement || []) : [];
+        const products = listItems.map(function(el) { return el.item || el; })
+          .filter(function(p) { return p && p['@type'] === 'Product'; });
         if (node['@type'] === 'Product') products.push(node);
 
         for (let k = 0; k < products.length; k++) {
           const product = products[k];
           const name = product.name || '';
-          if (!name) continue;
-          // Only include M1 Max 64GB
-          if (!/macbook/i.test(name)) continue;
-          if (!/m1[\s-]?max/i.test(name) && !/m1max/i.test(name)) continue;
+          if (!name || !/macbook/i.test(name)) continue;
+          if (!/m1[\s-]?max/i.test(name)) continue;
           if (!/64\s*gb/i.test(name)) continue;
 
           const url = product.url || product['@id'] || '';
-          const id = url.match(/\/(\d+)\/?$/)?.[1] || url;
+          const id = (url.match(/\/(\d+)\/?$/) || [,''])[1] || url;
           if (!id || seen[id]) continue;
           seen[id] = true;
 
-          const offer = product.offers && (Array.isArray(product.offers) ? product.offers[0] : product.offers);
-          let priceEUR = null, priceBGN = null;
-          if (offer && offer.price != null) {
-            const p = parseFloat(String(offer.price).replace(',', '.'));
-            const cur = (offer.priceCurrency || 'BGN').toUpperCase();
-            if (cur === 'BGN') {
-              priceBGN = Math.round(p);
-              priceEUR = sanitizePriceEUR(p * BGN_TO_EUR);
-            } else if (cur === 'EUR') {
-              priceEUR = sanitizePriceEUR(p);
-              priceBGN = priceEUR ? Math.round(priceEUR / BGN_TO_EUR) : null;
-            }
-          }
-
+          // For search results, DON'T use JSON-LD BGN price — it's unreliable on flip.bg
+          // Price will be null for search results; user clicks through to see real price
           results.push({
             id: 'flip-' + id,
-            source: 'flip.bg',
-            sourceLabel: 'flip.bg',
+            source: 'flip.bg', sourceLabel: 'flip.bg',
             name: decodeHtmlEntities(name),
             url: url.startsWith('http') ? url : 'https://flip.bg' + url,
-            available: null, // search pages don't reliably indicate stock per item
-            priceEUR,
-            priceBGN,
+            available: null, priceEUR: null, priceBGN: null,
             seller: 'flip.bg',
             sellerInfo: 'Verified Bulgarian refurbished electronics retailer',
             checkedAt: Date.now()
@@ -279,72 +352,43 @@ function parseFlipSearchPage(html) {
     } catch (_) {}
   }
 
-  // If JSON-LD gave us results, use them
   if (results.length > 0) return results;
 
-  // Fallback: product links + title from HTML, but only include if price found cleanly
+  // HTML fallback: product links where link text contains the keywords
   const linkRe = /href="(\/magazin\/[^"]+\/(\d+)\/?)"[^>]*>\s*([^<]{10,150})/gi;
   let m;
   while ((m = linkRe.exec(html)) !== null) {
-    const path = m[1];
-    const id = m[2];
-    const linkText = decodeHtmlEntities(m[3].trim());
+    const path = m[1], id = m[2], linkText = decodeHtmlEntities(m[3].trim());
     if (seen[id]) continue;
-
-    if (!linkText.toLowerCase().includes('macbook')) continue;
+    if (!/macbook/i.test(linkText)) continue;
     if (!/m1[\s-]?max/i.test(linkText)) continue;
     if (!/64\s*gb/i.test(linkText)) continue;
-
     seen[id] = true;
-
-    // Look for a price tag immediately after this link in HTML (next 300 chars only)
-    const after = html.slice(m.index + m[0].length, m.index + m[0].length + 300);
-    // Match a standalone BGN price: at least 3 digits followed by лв (to avoid e.g. "5 лв shipping")
-    const priceM = after.match(/\b(\d{3,6}(?:[.,]\d{1,2})?)\s*(?:лв\.?|BGN)/i);
-    const priceBGN = priceM ? parsePrice(priceM[1]) : null;
-    const priceEUR = priceBGN ? sanitizePriceEUR(priceBGN * BGN_TO_EUR) : null;
-
-    // Only include if price is plausible
-    if (priceBGN !== null && priceEUR === null) continue; // price found but implausible
-
     results.push({
-      id: 'flip-' + id,
-      source: 'flip.bg',
-      sourceLabel: 'flip.bg',
-      name: linkText,
-      url: 'https://flip.bg' + path,
-      available: null,
-      priceEUR,
-      priceBGN: priceBGN ? Math.round(priceBGN) : null,
+      id: 'flip-' + id, source: 'flip.bg', sourceLabel: 'flip.bg',
+      name: linkText, url: 'https://flip.bg' + path,
+      available: null, priceEUR: null, priceBGN: null,
       seller: 'flip.bg',
       sellerInfo: 'Verified Bulgarian refurbished electronics retailer',
       checkedAt: Date.now()
     });
   }
-
   return results;
 }
 
 async function searchFlip() {
   const queries = ['macbook+pro+m1+max+64gb', 'macbook+pro+m1+max+64'];
-  const allResults = [];
-  const seen = {};
-
+  const allResults = [], seen = {};
   for (let qi = 0; qi < queries.length; qi++) {
     try {
       const res = await fetch('https://flip.bg/search/?q=' + queries[qi], { headers: FETCH_HEADERS });
       if (!res.ok) continue;
-      const html = await res.text();
-      const items = parseFlipSearchPage(html);
+      const items = parseFlipSearchPage(await res.text());
       for (let i = 0; i < items.length; i++) {
-        if (!seen[items[i].id]) {
-          seen[items[i].id] = true;
-          allResults.push(items[i]);
-        }
+        if (!seen[items[i].id]) { seen[items[i].id] = true; allResults.push(items[i]); }
       }
     } catch (_) {}
   }
-
   return allResults;
 }
 
@@ -358,30 +402,23 @@ function buildOlxSellerInfo(name, since, adsCount, city) {
   const parts = [];
   if (name) parts.push('Seller: ' + name);
   if (city) parts.push('Location: ' + city);
-  if (since) {
-    try { parts.push('Member since: ' + new Date(since).getFullYear()); } catch (_) {}
-  }
+  if (since) { try { parts.push('Member since: ' + new Date(since).getFullYear()); } catch (_) {} }
   if (adsCount != null) parts.push('Total ads: ' + adsCount);
   return parts.join(' · ') || 'Private seller on OLX Bulgaria';
 }
 
-// OLX embeds all listing data in __NEXT_DATA__ JSON — use that exclusively
 function parseOlxNextData(html) {
   const m = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
   if (!m) return [];
   let data;
   try { data = JSON.parse(m[1]); } catch (_) { return []; }
 
-  // Navigate OLX's data structure (varies between versions)
   const pp = data && data.props && data.props.pageProps;
-  const ads =
-    (pp && pp.ads) ||
+  const ads = (pp && pp.ads) ||
     (pp && pp.data && pp.data.ads) ||
     (pp && pp.listing && pp.listing.ads) ||
-    (pp && pp.data && pp.data.listing && pp.data.listing.ads) ||
-    [];
-
-  if (!Array.isArray(ads) || ads.length === 0) return [];
+    (pp && pp.data && pp.data.listing && pp.data.listing.ads) || [];
+  if (!Array.isArray(ads)) return [];
 
   const results = [];
   for (let i = 0; i < ads.length; i++) {
@@ -391,49 +428,36 @@ function parseOlxNextData(html) {
     if (!/m1[\s-]?max/i.test(title)) continue;
     if (!/64\s*gb/i.test(title)) continue;
 
-    // Price comes from ad.price.value (in BGN) or params array
     const priceObj = ad.price || {};
     const rawPriceStr = String(
       priceObj.value ||
       (priceObj.regularPrice && priceObj.regularPrice.value) ||
-      (ad.params && ad.params.find && (ad.params.find(function(p) { return p.key === 'price'; }) || {}).value) ||
+      ((ad.params && ad.params.find && (ad.params.find(function(p) { return p.key === 'price'; }) || {}).value)) ||
       ''
     );
     const priceBGN = rawPriceStr ? parsePrice(rawPriceStr) : null;
     const priceEUR = priceBGN ? sanitizePriceEUR(priceBGN * BGN_TO_EUR) : null;
-
-    // If a price was found but failed sanity check, skip
     if (priceBGN !== null && priceEUR === null) continue;
 
-    const adUrl = ad.url
-      ? (ad.url.startsWith('http') ? ad.url : 'https://www.olx.bg' + ad.url)
-      : null;
+    const adUrl = ad.url ? (ad.url.startsWith('http') ? ad.url : 'https://www.olx.bg' + ad.url) : null;
     if (!adUrl) continue;
 
     const user = ad.user || {};
-    const loc =
-      (ad.location && ad.location.city && ad.location.city.name) ||
-      (ad.location && ad.location.region && ad.location.region.name) ||
-      '';
+    const loc = (ad.location && ad.location.city && ad.location.city.name) ||
+                (ad.location && ad.location.region && ad.location.region.name) || '';
 
     results.push({
       id: 'olx-' + (ad.id || adUrl),
-      source: 'olx.bg',
-      sourceLabel: 'OLX Bulgaria',
-      name: decodeHtmlEntities(title),
-      url: adUrl,
-      available: true, // active OLX ad = item is listed for sale
-      priceEUR,
-      priceBGN: priceBGN ? Math.round(priceBGN) : null,
+      source: 'olx.bg', sourceLabel: 'OLX Bulgaria',
+      name: decodeHtmlEntities(title), url: adUrl,
+      available: true,
+      priceEUR, priceBGN: priceBGN ? Math.round(priceBGN) : null,
       seller: user.name || 'Private seller',
       sellerInfo: buildOlxSellerInfo(
-        user.name,
-        user.created_at || user.since,
-        user.total_ads_count != null ? user.total_ads_count : user.ads_count,
-        loc
+        user.name, user.created_at || user.since,
+        user.total_ads_count != null ? user.total_ads_count : user.ads_count, loc
       ),
-      city: loc,
-      checkedAt: Date.now()
+      city: loc, checkedAt: Date.now()
     });
   }
   return results;
@@ -441,26 +465,19 @@ function parseOlxNextData(html) {
 
 async function searchOLX() {
   const queries = ['macbook-pro-m1-max', 'macbook-pro-m1-max-64gb'];
-  const allResults = [];
-  const seen = {};
-
+  const allResults = [], seen = {};
   for (let qi = 0; qi < queries.length; qi++) {
     try {
       const url = 'https://www.olx.bg/d/oglasi/q-' + queries[qi] +
         '/?search%5Bfilter_float_price%3Ato%5D=' + MAX_OLX_BGN;
       const res = await fetch(url, { headers: FETCH_HEADERS });
       if (!res.ok) continue;
-      const html = await res.text();
-      const items = parseOlxNextData(html);
+      const items = parseOlxNextData(await res.text());
       for (let i = 0; i < items.length; i++) {
-        if (!seen[items[i].id]) {
-          seen[items[i].id] = true;
-          allResults.push(items[i]);
-        }
+        if (!seen[items[i].id]) { seen[items[i].id] = true; allResults.push(items[i]); }
       }
     } catch (_) {}
   }
-
   return allResults;
 }
 
@@ -469,21 +486,9 @@ async function searchOLX() {
 // ============================================================
 
 const EBAY_SITES = {
-  uk: {
-    label: 'eBay UK',
-    currency: 'GBP',
-    searchUrl: 'https://www.ebay.co.uk/sch/i.html?_nkw=macbook+pro+m1+max+64gb&_sop=15&LH_ItemCondition=3000%7C2000%7C1000&LH_BIN=1'
-  },
-  de: {
-    label: 'eBay Germany',
-    currency: 'EUR',
-    searchUrl: 'https://www.ebay.de/sch/i.html?_nkw=macbook+pro+m1+max+64gb&_sop=15&LH_ItemCondition=3000%7C2000%7C1000&LH_BIN=1'
-  },
-  us: {
-    label: 'eBay US',
-    currency: 'USD',
-    searchUrl: 'https://www.ebay.com/sch/i.html?_nkw=macbook+pro+m1+max+64gb&_sop=15&LH_ItemCondition=3000%7C2000%7C1000&LH_BIN=1'
-  }
+  uk: { label: 'eBay UK',      currency: 'GBP', searchUrl: 'https://www.ebay.co.uk/sch/i.html?_nkw=macbook+pro+m1+max+64gb&_sop=15&LH_ItemCondition=3000%7C2000%7C1000&LH_BIN=1' },
+  de: { label: 'eBay Germany', currency: 'EUR', searchUrl: 'https://www.ebay.de/sch/i.html?_nkw=macbook+pro+m1+max+64gb&_sop=15&LH_ItemCondition=3000%7C2000%7C1000&LH_BIN=1' },
+  us: { label: 'eBay US',      currency: 'USD', searchUrl: 'https://www.ebay.com/sch/i.html?_nkw=macbook+pro+m1+max+64gb&_sop=15&LH_ItemCondition=3000%7C2000%7C1000&LH_BIN=1' }
 };
 
 function buildEbaySellerInfo(name, score, pct, location, sourceLabel) {
@@ -500,62 +505,39 @@ function buildEbaySellerInfo(name, score, pct, location, sourceLabel) {
   return parts.join(' · ');
 }
 
-// Extract price from an eBay item block.
-// eBay uses nested spans like: <span class="s-item__price"><span>£</span>1,299<span>.00</span></span>
-// Strategy: grab everything inside the price class, strip all tags, parse the result.
 function extractEbayPrice(block, fallbackCurrency) {
-  // Match from opening of s-item__price to a safe stopping point
-  // We grab up to 500 chars then strip tags — handles any nesting depth
   const priceStart = block.match(/class="s-item__price[^"]*"[^>]*>/i);
   if (!priceStart) return { raw: null, currency: fallbackCurrency };
-
   const startIdx = priceStart.index + priceStart[0].length;
-  // Take a generous chunk and strip tags to get plain text
   const rawChunk = stripTags(block.slice(startIdx, startIdx + 500));
-
-  // The price text after stripping looks like: "£ 1,299.00" or "EUR 1.299,00" or "$ 1,299.00"
-  // Match: optional currency symbol, then number
+  // Match: optional currency symbol, number
   const m = rawChunk.match(/^\s*([€£$])?\s*([\d.,]{3,})\s*([€£$]|EUR|GBP|USD)?/i);
   if (!m) return { raw: null, currency: fallbackCurrency };
-
-  const symLeft  = (m[1] || '').trim();
-  const numStr   = m[2];
-  const symRight = (m[3] || '').trim().toUpperCase();
-  const sym = symLeft || symRight;
-
-  const raw = parsePrice(numStr);
-  if (isNaN(raw) || raw <= 0) return { raw: null, currency: fallbackCurrency };
-
+  const sym = (m[1] || m[3] || '').trim().toUpperCase();
+  const raw = parsePrice(m[2]);
+  if (!raw || isNaN(raw) || raw <= 0) return { raw: null, currency: fallbackCurrency };
   let currency = fallbackCurrency;
   if (sym === '£' || sym === 'GBP') currency = 'GBP';
   else if (sym === '€' || sym === 'EUR') currency = 'EUR';
   else if (sym === '$' || sym === 'USD') currency = 'USD';
-
   return { raw, currency };
 }
 
 function parseEbaySite(html, siteKey, rates) {
   const site = EBAY_SITES[siteKey];
-  const results = [];
-  const seen = {};
-
-  // Split on <li> tags that are eBay search result items
+  const results = [], seen = {};
   const blocks = html.split(/(?=<li[^>]+s-item[^>]*>)/gi).slice(1);
 
   for (let bi = 0; bi < blocks.length; bi++) {
     const block = blocks[bi];
     try {
-      // ---- Title ----
       const titleM = block.match(/class="s-item__title[^"]*"[^>]*>([\s\S]{1,500}?)<\/(?:h3|span|div)/i);
       if (!titleM) continue;
-      const title = decodeHtmlEntities(stripTags(titleM[1]))
-        .replace(/^NEW LISTING\s*/i, '').trim();
-
-      if (!title.toLowerCase().includes('macbook')) continue;
+      const title = decodeHtmlEntities(stripTags(titleM[1])).replace(/^NEW LISTING\s*/i, '').trim();
+      if (!/macbook/i.test(title)) continue;
       if (!/m1[\s-]?max|m1max/i.test(title)) continue;
       if (!/64\s*gb/i.test(title)) continue;
 
-      // ---- URL ----
       const linkM = block.match(/class="s-item__link"[^>]+href="([^"]+)"/i) ||
                     block.match(/href="(https?:\/\/www\.ebay\.[a-z.]+\/itm\/\d+[^"]*)/i);
       if (!linkM) continue;
@@ -564,10 +546,8 @@ function parseEbaySite(html, siteKey, rates) {
       if (seen[itemId]) continue;
       seen[itemId] = true;
 
-      // ---- Price ----
       const { raw: rawPrice, currency: priceCurrency } = extractEbayPrice(block, site.currency);
 
-      // ---- Shipping ----
       let shippingCost = 0;
       const shipStart = block.match(/class="s-item__shipping[^"]*"[^>]*>/i);
       if (shipStart) {
@@ -580,69 +560,48 @@ function parseEbaySite(html, siteKey, rates) {
 
       const totalRaw = rawPrice !== null ? rawPrice + shippingCost : null;
       const priceEUR = sanitizePriceEUR(convertToEUR(totalRaw, priceCurrency, rates));
-      // If price was found but failed sanity check, skip this item
       if (totalRaw !== null && priceEUR === null) continue;
 
-      // ---- Seller ----
       const sellerM = block.match(/class="s-item__seller-info-text[^"]*"[^>]*>([^<]{2,60})</i);
       const sellerName = sellerM ? decodeHtmlEntities(sellerM[1].trim()) : 'Unknown';
-
       const scoreM = block.match(/([\d,]+)\s*feedback/i);
       const feedbackScore = scoreM ? scoreM[1].replace(/,/g, '') : null;
-
       const pctM = block.match(/([\d.]+)%\s*positive/i);
       const feedbackPct = pctM ? pctM[1] : null;
-
       const locM = block.match(/class="s-item__location[^"]*"[^>]*>([^<]{3,80})</i);
       const location = locM ? decodeHtmlEntities(locM[1].trim()) : '';
-
       const condM = block.match(/class="(?:SECONDARY_INFO|s-item__subtitle|s-item__condition)[^"]*"[^>]*>([^<]{2,80})</i);
       const condition = condM ? decodeHtmlEntities(condM[1].trim()) : '';
 
       results.push({
         id: 'ebay-' + itemId,
-        source: site.label.toLowerCase().replace(' ', '-'),
-        sourceLabel: site.label,
-        name: title,
-        url,
-        available: true, // active eBay Buy It Now listing = for sale
-        priceEUR,
-        priceRaw: totalRaw,
-        priceCurrency,
-        condition,
+        source: site.label.toLowerCase().replace(' ', '-'), sourceLabel: site.label,
+        name: title, url, available: true,
+        priceEUR, priceRaw: totalRaw, priceCurrency, condition,
         seller: sellerName,
         sellerInfo: buildEbaySellerInfo(sellerName, feedbackScore, feedbackPct, location, site.label),
-        feedbackScore,
-        feedbackPct,
-        location,
-        checkedAt: Date.now()
+        feedbackScore, feedbackPct, location, checkedAt: Date.now()
       });
     } catch (_) {}
   }
-
   return results;
 }
 
 async function searchEbay(rates) {
   const keys = ['uk', 'de'];
   if (isUSEbayActive()) keys.push('us');
-
-  const promises = keys.map(function(key) {
+  const arrays = await Promise.all(keys.map(function(key) {
     return fetch(EBAY_SITES[key].searchUrl, { headers: FETCH_HEADERS })
       .then(function(res) { return res.ok ? res.text() : ''; })
       .then(function(html) { return parseEbaySite(html, key, rates); })
       .catch(function() { return []; });
-  });
-
-  const arrays = await Promise.all(promises);
-  const all = [];
-  const seen = {};
-  for (let i = 0; i < arrays.length; i++) {
+  }));
+  const all = [], seen = {};
+  for (let i = 0; i < arrays.length; i++)
     for (let j = 0; j < arrays[i].length; j++) {
       const r = arrays[i][j];
       if (!seen[r.id]) { seen[r.id] = true; all.push(r); }
     }
-  }
   return all;
 }
 
@@ -656,7 +615,7 @@ async function fetchExchangeRates() {
     const data = await res.json();
     if (data && data.rates) return data.rates;
   } catch (_) {}
-  return { USD: 1.08, GBP: 0.86 }; // fallback
+  return { USD: 1.08, GBP: 0.86 };
 }
 
 // ============================================================
@@ -673,24 +632,20 @@ async function notifyNewFindings(monitoredResults, searchResults, prev) {
     if (r.available !== true) continue;
     const nid = 'mon-' + r.url + '-' + r.priceEUR;
     if (newIds.indexOf(nid) !== -1) continue;
-    const wasUnavailable = !prev.monitored.some(function(p) {
-      return p.url === r.url && p.available === true;
-    });
+    const wasUnavailable = !prev.monitored.some(function(p) { return p.url === r.url && p.available === true; });
     if (!wasUnavailable) continue;
     newIds.push(nid);
-    const overBudget = r.priceEUR && r.priceEUR > HARD_MAX_EUR;
+    const over = r.priceEUR && r.priceEUR > HARD_MAX_EUR;
     chrome.notifications.create('mon-' + Date.now(), {
-      type: 'basic',
-      iconUrl: 'icons/icon48.png',
-      title: (overBudget ? '⚠ ' : '✅ ') + (r.priority === 'TOP' ? '🔥 TOP PICK — ' : '') + 'Back in stock!',
-      message: r.name + '\n' + (r.priceEUR ? '€' + r.priceEUR : 'Price TBD') + ' on flip.bg',
+      type: 'basic', iconUrl: 'icons/icon48.png',
+      title: (over ? '⚠ ' : '✅ ') + (r.priority === 'TOP' ? '🔥 TOP PICK — ' : '') + 'Back in stock!',
+      message: r.name + '\n' + (r.priceEUR ? '€' + r.priceEUR : 'Price TBD'),
       priority: 2
     });
   }
 
   const prevIds = {};
   (prev.search || []).forEach(function(r) { prevIds[r.id] = true; });
-
   for (let i = 0; i < searchResults.length; i++) {
     const r = searchResults[i];
     if (!r.priceEUR || r.priceEUR > HARD_MAX_EUR) continue;
@@ -698,14 +653,12 @@ async function notifyNewFindings(monitoredResults, searchResults, prev) {
     if (newIds.indexOf(nid) !== -1 || prevIds[r.id]) continue;
     newIds.push(nid);
     chrome.notifications.create('srch-' + Date.now() + '-' + i, {
-      type: 'basic',
-      iconUrl: 'icons/icon48.png',
+      type: 'basic', iconUrl: 'icons/icon48.png',
       title: (r.priceEUR <= TARGET_EUR ? '🔥 Great deal — ' : '') + r.sourceLabel,
       message: r.name + '\n€' + r.priceEUR + (r.seller ? ' — ' + r.seller : ''),
       priority: 2
     });
   }
-
   await chrome.storage.local.set({ notifiedIds: newIds.slice(-500) });
 }
 
@@ -714,22 +667,23 @@ async function notifyNewFindings(monitoredResults, searchResults, prev) {
 // ============================================================
 
 async function runAllChecks() {
-  const stored = await chrome.storage.local.get(['rates', 'ratesFetchedAt', 'state']);
+  const stored = await chrome.storage.local.get(['rates', 'ratesFetchedAt', 'state', 'customListings']);
   let rates = stored.rates;
-
   if (!rates || Date.now() - (stored.ratesFetchedAt || 0) > 86400000) {
     rates = await fetchExchangeRates();
     await chrome.storage.local.set({ rates, ratesFetchedAt: Date.now() });
   }
 
   const prevState = stored.state || {};
-  const prev = {
-    monitored: prevState.monitoredListings || [],
-    search: prevState.searchResults || []
-  };
+  const prev = { monitored: prevState.monitoredListings || [], search: prevState.searchResults || [] };
+  const customListings = stored.customListings || [];
+
+  const allMonitored = MONITORED_LISTINGS.concat(customListings);
 
   const [monitoredResults, flipResults, olxResults, ebayResults] = await Promise.all([
-    Promise.all(MONITORED_LISTINGS.map(checkFlipListing)),
+    Promise.all(allMonitored.map(function(l) {
+      return l.isCustom ? checkCustomListing(l) : checkFlipListing(l);
+    })),
     searchFlip(),
     searchOLX(),
     searchEbay(rates)
@@ -778,6 +732,7 @@ chrome.runtime.onMessage.addListener(function(msg, _sender, sendResponse) {
       .catch(function(e) { sendResponse({ ok: false, error: e.message }); });
     return true;
   }
+
   if (msg.action === 'setInterval') {
     const mins = parseInt(msg.minutes);
     if (mins >= 60 && mins <= 1440) {
@@ -785,5 +740,32 @@ chrome.runtime.onMessage.addListener(function(msg, _sender, sendResponse) {
       chrome.alarms.create(ALARM_NAME, { periodInMinutes: mins });
       sendResponse({ ok: true });
     }
+    return false;
+  }
+
+  if (msg.action === 'addCustomListing') {
+    chrome.storage.local.get('customListings', function(data) {
+      const list = data.customListings || [];
+      // Don't add duplicates
+      if (list.some(function(l) { return l.url === msg.url; })) {
+        sendResponse({ ok: false, reason: 'already_monitored' });
+        return;
+      }
+      list.push({ url: msg.url, name: msg.name, note: msg.note || '', isCustom: true, addedAt: Date.now() });
+      chrome.storage.local.set({ customListings: list }, function() {
+        sendResponse({ ok: true });
+      });
+    });
+    return true;
+  }
+
+  if (msg.action === 'removeCustomListing') {
+    chrome.storage.local.get('customListings', function(data) {
+      const list = (data.customListings || []).filter(function(l) { return l.url !== msg.url; });
+      chrome.storage.local.set({ customListings: list }, function() {
+        sendResponse({ ok: true });
+      });
+    });
+    return true;
   }
 });

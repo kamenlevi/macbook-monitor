@@ -2,7 +2,6 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MacBook M1 Max Monitor</title>
   <link rel="stylesheet" href="popup.css">
 </head>
@@ -16,6 +15,7 @@
       </div>
     </div>
     <div class="header-right">
+      <button id="btn-add-page" class="btn-secondary" title="Monitor this page">+ Add page</button>
       <button id="btn-check" class="btn-primary" title="Check now">↻ Check</button>
     </div>
   </header>
@@ -26,15 +26,18 @@
     <button class="tab" data-tab="settings">⚙ Settings</button>
   </div>
 
-  <!-- Monitored Listings Tab -->
+  <!-- Monitored Tab -->
   <div id="tab-monitored" class="tab-content active">
     <div class="section-label">Your 3 specific flip.bg listings</div>
-    <div id="monitored-list">
-      <div class="loading">Loading…</div>
+    <div id="monitored-list"><div class="loading">Loading…</div></div>
+
+    <div id="custom-section" class="hidden">
+      <div class="section-label" style="margin-top:10px">Custom monitored pages</div>
+      <div id="custom-list"></div>
     </div>
   </div>
 
-  <!-- Search Results Tab -->
+  <!-- Finds Tab -->
   <div id="tab-results" class="tab-content">
     <div class="filters">
       <select id="filter-source">
@@ -52,9 +55,7 @@
         <option value="2200">Under €2,200</option>
       </select>
     </div>
-    <div id="results-list">
-      <div class="loading">Loading…</div>
-    </div>
+    <div id="results-list"><div class="loading">Loading…</div></div>
     <div id="us-ebay-notice" class="notice hidden"></div>
   </div>
 
@@ -68,13 +69,11 @@
       </div>
     </div>
     <div class="settings-group">
-      <label>Price thresholds (EUR)</label>
-      <div class="setting-row">
-        <span class="setting-info">
-          🎯 <strong>Target:</strong> under €1,600 (14" 2TB ideal)<br>
-          ✅ <strong>Budget max:</strong> under €1,800<br>
-          ⚠️ <strong>Shown above budget:</strong> up to €2,200 (with flag)
-        </span>
+      <label>Price thresholds</label>
+      <div class="setting-info">
+        🔥 <strong>Target:</strong> ≤ €1,600 (14" 2TB ideal)<br>
+        ✅ <strong>Budget max:</strong> ≤ €1,800<br>
+        ⚠️ <strong>Over budget (shown):</strong> up to €2,200
       </div>
     </div>
     <div class="settings-group">
@@ -82,16 +81,30 @@
       <div id="us-ebay-status" class="setting-info"></div>
     </div>
     <div class="settings-group">
-      <label>Exchange rates (live)</label>
+      <label>Exchange rates</label>
       <div id="rates-info" class="setting-info">Loading…</div>
     </div>
-    <button id="btn-save-settings" class="btn-primary" style="margin-top:12px;width:100%">Save Settings</button>
+    <button id="btn-save-settings" class="btn-primary full-width">Save Settings</button>
   </div>
 
   <footer>
     <span id="last-checked">Never checked</span>
     <span id="check-status"></span>
   </footer>
+
+  <!-- Add page dialog -->
+  <div id="dialog-overlay" class="hidden">
+    <div id="dialog">
+      <div class="dialog-title">Monitor this page</div>
+      <div id="dialog-url" class="dialog-url"></div>
+      <input id="dialog-name" type="text" placeholder="Label (e.g. MacBook Pro 14 M1 Max 64GB)" maxlength="120">
+      <input id="dialog-note" type="text" placeholder="Note (optional)" maxlength="80">
+      <div class="dialog-actions">
+        <button id="dialog-cancel" class="btn-secondary">Cancel</button>
+        <button id="dialog-confirm" class="btn-primary">Monitor it</button>
+      </div>
+    </div>
+  </div>
 
   <script src="popup.js"></script>
 </body>

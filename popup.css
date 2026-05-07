@@ -136,8 +136,9 @@ h1 {
   margin-top: 1px;
 }
 
-.priority-top { background: rgba(233,69,96,0.25); color: var(--accent); border: 1px solid rgba(233,69,96,0.4); }
-.priority-high { background: rgba(83,192,240,0.15); color: var(--accent2); border: 1px solid rgba(83,192,240,0.3); }
+.priority-top    { background: rgba(233,69,96,0.25); color: var(--accent);  border: 1px solid rgba(233,69,96,0.4); }
+.priority-high   { background: rgba(83,192,240,0.15); color: var(--accent2); border: 1px solid rgba(83,192,240,0.3); }
+.priority-custom { background: rgba(255,152,0,0.15);  color: var(--orange);  border: 1px solid rgba(255,152,0,0.3); }
 
 .card-title {
   font-size: 12px;
@@ -298,9 +299,35 @@ h1 {
   cursor: pointer;
   transition: opacity 0.15s;
 }
-
 .btn-primary:hover { opacity: 0.85; }
 .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-primary.full-width { width: 100%; margin-top: 12px; }
+
+.btn-secondary {
+  background: transparent;
+  color: var(--accent2);
+  border: 1px solid rgba(83,192,240,0.4);
+  border-radius: var(--radius);
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.btn-secondary:hover { background: rgba(83,192,240,0.1); }
+
+.btn-remove {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 4px;
+  line-height: 1;
+  flex-shrink: 0;
+  transition: color 0.15s;
+}
+.btn-remove:hover { color: var(--accent); }
 
 /* Footer */
 footer {
@@ -322,3 +349,66 @@ footer {
 ::-webkit-scrollbar-track { background: var(--bg); }
 ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--bg3); }
+
+/* Misc */
+.price-na { color: var(--text-dim); font-size: 11px; }
+.condition { color: var(--text-dim); font-size: 10px; }
+.error-note { color: var(--red) !important; }
+.hidden { display: none !important; }
+
+.custom-card { border-style: dashed; }
+
+/* Dialog overlay */
+#dialog-overlay {
+  position: fixed; inset: 0;
+  background: rgba(0,0,0,0.6);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 100;
+}
+
+#dialog {
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 18px;
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dialog-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--accent2);
+}
+
+.dialog-url {
+  font-size: 10px;
+  color: var(--text-dim);
+  word-break: break-all;
+  background: var(--card);
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+}
+
+#dialog input[type=text] {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  padding: 7px 10px;
+  font-size: 12px;
+  width: 100%;
+}
+#dialog input[type=text]:focus {
+  outline: none;
+  border-color: var(--accent2);
+}
+
+.dialog-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
